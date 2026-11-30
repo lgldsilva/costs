@@ -65,11 +65,11 @@ pub struct Fixture {
     vars: RefCell<HashMap<String, String>>,
     keychain_claude: RefCell<Option<String>>,
     keychain_calls: Cell<usize>,
-    antigravity_cli: RefCell<Option<String>>,
+    antigravity_cli: RefCell<Option<Result<String, String>>>,
 }
 
 impl Env for Fixture {
-    fn antigravity_usage(&self) -> Option<String> {
+    fn antigravity_usage(&self) -> Option<Result<String, String>> {
         self.antigravity_cli.borrow().clone()
     }
 
@@ -106,7 +106,13 @@ impl Fixture {
 
     /// Simula a saída de `agy -p /usage --output-format json`.
     pub fn with_antigravity_cli(&self, json: &str) -> &Self {
-        *self.antigravity_cli.borrow_mut() = Some(json.to_owned());
+        *self.antigravity_cli.borrow_mut() = Some(Ok(json.to_owned()));
+        self
+    }
+
+    /// Simula o `agy` instalado que falhou ou passou do limite de tempo.
+    pub fn with_antigravity_cli_failure(&self) -> &Self {
+        *self.antigravity_cli.borrow_mut() = Some(Err("timeout".into()));
         self
     }
 

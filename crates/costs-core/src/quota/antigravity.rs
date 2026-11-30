@@ -14,13 +14,23 @@ use super::norm::{num, to_epoch, window};
 /// Gravado (atômico) pelo `ai-usage` quando o Antigravity renderiza o statusline.
 const PAYLOAD_FILE: &str = "antigravity-payload.json";
 
+/// Com o CLI instalado mas falhando, o payload só substitui a cota se for recente: um
+/// payload velho trocaria o último dado bom do cache por uma leitura de semanas atrás.
+const PAYLOAD_FRESH_S: i64 = 3600;
+
 pub fn fetch(ctx: &Ctx) -> Result<Partial, Failure> {
-    let cli = ctx.env.antigravity_usage().map(|raw| from_cli(&raw, ctx.now));
+    let cli = ctx.env.antigravity_usage().map(|out| match out {
+        Ok(raw) => from_cli(&raw, ctx.now),
+        Err(_) => Err(Failure::Http),
+    });
     match cli {
-        Some(Ok(partial)) => Ok(partial),
-        // CLI ausente ou com resposta inesperada: o payload do statusline ainda serve
-        Some(Err(e)) => from_payload(ctx).map_err(|_| e),
+        // sem o CLI, o payload do statusline é a única fonte
         None => from_payload(ctx),
+        Some(Ok(partial)) => Ok(partial),
+        Some(Err(e)) => from_payload(ctx)
+            .ok()
+            .filter(|p| p.data_at.is_some_and(|t| ctx.now - t <= PAYLOAD_FRESH_S))
+            .ok_or(e),
     }
 }
 
@@ -243,13 +253,55 @@ mod tests {
     }
 
     #[test]
-    fn bad_cli_output_falls_back_to_payload() {
+    fn bad_cli_output_falls_back_to_recent_payload() {
         let t = Fixture::new();
-        std::fs::write(t.cache_dir().join(PAYLOAD_FILE), PAYLOAD).unwrap();
+        write_payload_aged(&t, 600);
         t.with_antigravity_cli("not json");
         let e = t.run("antigravity", &FakeHttp::new());
         assert!(e.ok, "{e:?}");
         assert_eq!(e.plan.as_deref(), Some("pro"), "veio do payload");
+    }
+
+    fn write_payload_aged(t: &Fixture, age_s: u64) {
+        let path = t.cache_dir().join(PAYLOAD_FILE);
+        std::fs::write(&path, PAYLOAD).unwrap();
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(t.now as u64 - age_s);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    }
+
+    /// Regressão (review do PR público #15): com o `agy` lento, o fallback trocava a cota
+    /// boa do cache pelo payload de um mês atrás. CLI falhou + payload velho → erro
+    /// transitório e o último dado bom fica.
+    #[test]
+    fn cli_failure_with_stale_payload_keeps_last_good() {
+        let t = Fixture::new();
+        t.with_antigravity_cli(&cli_json(0, 0));
+        assert!(t.run("antigravity", &FakeHttp::new()).ok);
+        write_payload_aged(&t, 30 * 86_400);
+        t.with_antigravity_cli_failure();
+        let e = t.run("antigravity", &FakeHttp::new());
+        assert_eq!(e.error.as_deref(), Some("http"));
+        let w: Vec<_> = e.windows.iter().map(|w| w.remaining_pct).collect();
+        assert_eq!(
+            w,
+            [Some(26), Some(50), Some(100)],
+            "último dado bom do CLI, não o payload"
+        );
+    }
+
+    #[test]
+    fn cli_failure_with_recent_payload_uses_it() {
+        let t = Fixture::new();
+        write_payload_aged(&t, 600);
+        t.with_antigravity_cli_failure();
+        let e = t.run("antigravity", &FakeHttp::new());
+        assert!(e.ok, "{e:?}");
+        assert_eq!(e.plan.as_deref(), Some("pro"));
     }
 
     #[test]

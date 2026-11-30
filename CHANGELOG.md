@@ -3,10 +3,12 @@
 ## Unreleased
 
 - Quota do Antigravity consultada ativamente com `agy -p /usage` (modo plan, `--sandbox`,
-  timeout de 30 s), usando o login do próprio `agy`: antes só vinha do
+  `--print-timeout 6s`, morto em 6,5 s para caber nos 8 s que o CostsPreview dá ao
+  `costs quota`), usando o login do próprio `agy`: antes só vinha do
   `antigravity-payload.json` do statusline, que parava de atualizar quando o Antigravity
   não era aberto (ficou um mês velho). Respostas com turnos ou tokens gastos são
-  recusadas; sem o CLI (ou com saída inválida) volta ao payload. O binário vem de
+  recusadas. Sem o CLI, vale o payload; com o CLI falhando ou lento, só um payload de
+  até 1 h substitui a cota, senão o erro é `http` e o último dado bom fica no cache. O binário vem de
   `COSTS_AGY_BIN`, do `PATH` ou de `~/.local/bin/agy`; `COSTS_AGY_CLI=0` desliga.
   Reset na época zero (janela de 5h sem uso) vira "sem reset".
 - StatusLoader do app macOS drena stdout/stderr enquanto o binário roda: ler os pipes

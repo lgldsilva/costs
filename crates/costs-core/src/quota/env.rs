@@ -18,8 +18,9 @@ pub trait Env {
     fn keychain_claude(&self) -> Option<String> {
         None
     }
-    /// JSON de `agy -p /usage` (modo plan, zero turnos); `None` sem o CLI ou se falhou.
-    fn antigravity_usage(&self) -> Option<String> {
+    /// JSON de `agy -p /usage` (modo plan, zero turnos). `None`: CLI ausente ou desligado;
+    /// `Some(Err)`: o CLI existe mas falhou ou passou do limite de tempo.
+    fn antigravity_usage(&self) -> Option<Result<String, String>> {
         None
     }
 }
@@ -58,12 +59,12 @@ impl Env for RealEnv {
             .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    fn antigravity_usage(&self) -> Option<String> {
+    fn antigravity_usage(&self) -> Option<Result<String, String>> {
         if self.var("COSTS_AGY_CLI").as_deref() == Some("0") {
             return None;
         }
         let bin = super::agy_cli::find_bin(self)?;
-        super::agy_cli::run_usage(&bin)
+        Some(super::agy_cli::run_usage(&bin))
     }
 }
 
