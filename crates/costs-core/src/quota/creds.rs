@@ -58,6 +58,8 @@ pub struct Ctx<'a> {
     pub enrich_resets: bool,
     /// Cache de quota (`default_cache_dir` do chamador), para checkers locais.
     pub cache_dir: &'a Path,
+    /// Testa só esta chave (`costs auth test`/`set`): ignora env, arquivo e harnesses.
+    pub pin: Option<&'a str>,
 }
 
 impl Ctx<'_> {
@@ -104,8 +106,14 @@ impl Ctx<'_> {
         read_json(self.home_file(".pi/agent/auth.json")?)
     }
 
+    /// `$XDG_DATA_HOME/opencode/auth.json` (padrão `~/.local/share`, também no macOS).
     pub fn opencode_auth(&self) -> Option<Value> {
-        read_json(self.home_file(".local/share/opencode/auth.json")?)
+        let base = self
+            .env
+            .var("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| self.home_file(".local/share"))?;
+        read_json(base.join("opencode/auth.json"))
     }
 
     /// Expiração (s ou ms) válida: ausente/ilegível deixa o servidor decidir;
@@ -123,35 +131,6 @@ impl Ctx<'_> {
                 e > self.now + EXPIRY_MARGIN_S
             }
         }
-    }
-
-    /// Chave de API: arquivo do harness → env → arquivo pi → arquivo opencode.
-    pub fn api_key(&self, json_name: &str, env_vars: &[&str]) -> Option<String> {
-        self.api_keys(json_name, env_vars).into_iter().next()
-    }
-
-    /// Distinct credentials in the same priority order. Callers may retry another
-    /// configured key after authentication rejection, never after a network error.
-    pub fn api_keys(&self, json_name: &str, env_vars: &[&str]) -> Vec<String> {
-        let pi = self.pi_auth().and_then(|v| str_at(&v, &[json_name, "key"]));
-        let oc = self.opencode_auth().and_then(|v| str_at(&v, &[json_name, "key"]));
-        let first = match self.harness().as_str() {
-            "pi" => pi.clone(),
-            "opencode" => oc.clone(),
-            _ => None,
-        };
-        let candidates = first
-            .into_iter()
-            .chain(env_vars.iter().filter_map(|v| self.env.var(v)))
-            .chain(pi)
-            .chain(oc);
-        let mut keys = Vec::new();
-        for key in candidates {
-            if !keys.contains(&key) {
-                keys.push(key);
-            }
-        }
-        keys
     }
 }
 
@@ -173,45 +152,4 @@ pub fn str_at(v: &Value, path: &[&str]) -> Option<String> {
         cur = cur.get(k)?;
     }
     cur.as_str().filter(|s| !s.is_empty()).map(str::to_string)
-}
-
-#[cfg(test)]
-mod tests {
-    use proptest::prelude::*;
-
-    use super::*;
-    use crate::quota::testutil::{FakeHttp, Fixture};
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(32))]
-        #[test]
-        fn candidates_preserve_priority_without_duplicates(
-            env_key in "[a-z]{1,6}", pi_key in "[a-z]{1,6}", oc_key in "[a-z]{1,6}", harness in 0usize..3,
-        ) {
-            let t = Fixture::new();
-            t.with_env("AI_USAGE_HARNESS", ["", "pi", "opencode"][harness]);
-            t.with_env("TEST_KEY", &env_key);
-            t.write_home(".pi/agent/auth.json", &serde_json::json!({"test": {"key": pi_key}}).to_string());
-            t.write_home(".local/share/opencode/auth.json", &serde_json::json!({"test": {"key": oc_key}}).to_string());
-            let http = FakeHttp::new();
-            let cache = t.cache_dir();
-            let ctx = Ctx {
-                http: &http,
-                env: &t,
-                now: t.now,
-                enrich_resets: false,
-                cache_dir: cache.as_path(),
-            };
-            let mut expected = vec![env_key.clone(), pi_key.clone(), oc_key.clone()];
-            if harness != 0 {
-                expected.insert(0, [env_key, pi_key, oc_key][harness].clone());
-            }
-            let mut unique = Vec::new();
-            for key in expected {
-                if !unique.contains(&key) { unique.push(key); }
-            }
-            prop_assert_eq!(ctx.api_key("test", &["TEST_KEY"]), unique.first().cloned());
-            prop_assert_eq!(ctx.api_keys("test", &["TEST_KEY"]), unique);
-        }
-    }
 }

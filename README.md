@@ -69,7 +69,7 @@ Global options (`--config`, `--db`) come before the subcommand.
 - `COSTS_HOME`: when set, `config.toml`, `models.toml`, `store.sqlite`, `prices.json` and `backups/` all live in that directory; otherwise platform defaults are used
 - `config.toml` (see `config.example.toml`):
   - `agents`: default agents for every host
-  - `[[hosts]]`: `name`, `kind` (`local`/`ssh`), `target` (ssh alias), `enabled`, `agents`, `path_prefix`. `source` is optional: `native` (local only, default) or `remote` (ssh only, default)
+  - `[[hosts]]`: `name`, `kind` (`local`/`ssh`), `target` (ssh alias), `enabled`, `agents`, `path_prefix`, `optional` (a machine that may be powered off: when unreachable, `sync` warns instead of failing; other errors still fail). `source` is optional: `native` (local only, default) or `remote` (ssh only, default)
   - `[quota]`: `ai-usage` path, usage horizon and quota-provider → cost-provider map
   - `[[subscriptions]]`: fixed monthly spend (not counted as consumption)
 - `models.toml` holds provider rules and `[[price_map]]` entries (explicit canonical-name → OpenRouter id overrides)
@@ -85,11 +85,43 @@ Expired credits are removed from the cached count. Missing expiry dates do not i
 
 z.ai reset credits come from an undocumented client flow (key handshake, proof-of-work, zcode client headers). It runs at most every 6 hours (stamp `zai.resets-at` in the quota cache); in between, the cached credits are kept. `COSTS_ZAI_RESETS=0` turns it off.
 
-### OpenCode Go key rotation
+### Quota credentials (`costs auth`)
 
-Quota credentials are read without changing harness files. The priority is the selected `AI_USAGE_HARNESS` (`pi` or `opencode`), then `OPENCODE_GO_API_KEY`, then Pi and OpenCode `opencode-go` entries in their `auth.json` files. If a credential is rejected, OpenCode Go tries the next distinct configured credential. Network or parsing errors do not switch credentials, and a generic Zen key is never used as a Go key. A valid environment key keeps its existing priority.
+`costs` resolves credentials on its own instead of relying on the inherited environment, so SwiftBar, launchd, systemd, Noctalia, the tray and the shell all see the same keys. No harness file is modified.
 
-This lets a running desktop pick up a key rotated in Pi/OpenCode without restarting. The usage request identifies itself as `costs/<version>`; Cloudflare error 1010 is reported as an HTTP problem, not as an invalid key.
+**API keys** (zai, opencode-go, deepseek, openrouter), in this order:
+
+1. environment variable (`ZAI_API_KEY`/`Z_AI_API_KEY`, `OPENCODE_GO_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`): one-off override;
+2. costs' own `credentials.toml`, next to `config.toml` (`COSTS_CREDENTIALS` or `COSTS_HOME` change the path). It must be 0600: a file readable by group/others is ignored;
+3. with `harness_fallback = true` (default), the Pi and OpenCode `auth.json` files (`$XDG_DATA_HOME/opencode`), the one named by `AI_USAGE_HARNESS` first.
+
+A rejected key (401/403) moves on to the next one; network or parse errors never switch accounts. The file is managed by `costs auth` (do not use it for anything else):
+
+```toml
+harness_fallback = true      # false: only env and this file
+
+[keys]
+zai = "..."
+opencode-go = ["primary", "backup"]
+```
+
+**OAuth** (claude, codex, xai) still comes from the harness login (`~/.claude`/Keychain, `~/.codex`, `~/.grok`, pi/opencode) and is only read: costs never refreshes the token, because rotating the refresh token would log the harness out.
+
+**Antigravity** needs no credential: the quota comes from `agy -p /usage` (plan mode, zero turns and zero tokens, using agy's own login), falling back to the statusline payload in the quota cache when the CLI is unavailable. The binary is taken from `COSTS_AGY_BIN`, `PATH` or `~/.local/bin/agy`; `COSTS_AGY_CLI=0` turns the CLI query off.
+
+| Command | What it does |
+|---|---|
+| `costs auth` / `costs auth status` | where each credential comes from and the last query result (no network) |
+| `costs auth test [PROVIDER...]` | queries the API with **each** credential without touching the cache; exits 1 when a provider is left without a valid credential |
+| `costs auth set PROVIDER [--append] [--skip-check]` | reads the key from stdin (no terminal echo), validates it against the API, stores it 0600 and refreshes the cache |
+| `costs auth remove PROVIDER` | drops the provider's keys from `credentials.toml` |
+| `costs auth login PROVIDER [--pause]` | API key: opens the key page and runs `set`; OAuth: runs `claude auth login`, `codex login` or `grok login` and refreshes the cache |
+
+No command prints a key, only its origin (`env ZAI_API_KEY`, `credentials.toml`, `pi`...). When a quota fails for a credential reason (`nokey`, `auth`, `expired`, `nocred`), `costs status` sets `"login": true`, SwiftBar shows "🔐 Entrar / trocar credencial…" (opens Terminal) and the Noctalia panel gets an **Entrar** (sign in) button (`runInTerminal`, with `--pause`).
+
+Linux has no guaranteed keyring (Secret Service needs a D-Bus session and an unlocked keychain, which fails over ssh and in timers), so the default store is the 0600 file on both systems. Protection at rest relies on disk encryption (FileVault/LUKS).
+
+The OpenCode Go usage request identifies itself as `costs/<version>`; Cloudflare error 1010 is reported as an HTTP problem, not as an invalid key.
 
 ### Pricing and coverage
 
@@ -138,6 +170,12 @@ Logs: `~/Library/Logs/costs-sync.log` and `~/Library/Logs/costs-backup.log`. The
 ## Tray app
 
 `costs-tray` (crate `crates/costs-tray`) shows the month's spend and quota in the system tray, reading the same database; collection stays with the scheduling above. Linux uses DBus/KStatusNotifierItem; macOS and Windows use native tray APIs.
+
+### CostsPreview (macOS)
+
+The native app in `macos/CostsPreview` notifies when a credential breaks and comes back, when session/week/month allowances are restored, and about weekly credits. Credential events use the raw error code; transient network failures never raise an alarm. The minimal dedup state lives in `~/Library/Application Support/CostsPreview/notification-state.json` with mode 0600. State only advances after the notification center accepts the post; if a post is refused or does not answer within 10 s, the snapshot stays queued and is retried after 60 s. To test the banner, quit the running app (`pkill -x CostsPreview`) and run `open "$HOME/Applications/CostsPreview.app" --args --notify-test`; grant permission in System Settings › Notifications. With the app already running, the single-instance lock discards the second instance and the argument never reaches the running one.
+
+The `costs` quota cache is shared by every context on the machine. A `costs quota` run where the credential is unavailable (an ssh session without the app's environment, for example) writes an error into that cache, and the app notifies "credential broken" and, on the next fetch, "restored". Use `costs status` (read-only) to inspect.
 
 ## Noctalia widget (Linux)
 

@@ -1,4 +1,5 @@
 mod app;
+mod auth_cmd;
 mod cli;
 mod menubar;
 mod quota_cmd;

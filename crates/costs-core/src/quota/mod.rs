@@ -1,7 +1,9 @@
 //! Cota/saldo nativos (port de `ai-usage`): claude, codex, zai, opencode-go, xai,
 //! deepseek, openrouter e antigravity (local, sem rede). Cache v1 compatível.
 
+mod agy_cli;
 mod antigravity;
+pub mod auth;
 mod cache;
 mod claude;
 mod codex;
@@ -9,9 +11,11 @@ mod creds;
 mod deepseek;
 mod entry;
 mod env;
+mod keys;
 mod norm;
 mod opencode_go;
 mod openrouter;
+mod secrets;
 #[cfg(test)]
 mod testutil;
 mod xai;
@@ -80,6 +84,7 @@ pub fn fetch(provider: &str, now: i64, http: &dyn HttpClient, env: &dyn Env, ref
         now,
         enrich_resets,
         cache_dir,
+        pin: None,
     };
     let entry = match run_provider(provider, &ctx) {
         Ok(p) => cache::apply_partial(prev.as_ref(), provider, p, now),

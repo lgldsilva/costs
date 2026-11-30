@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 
@@ -12,6 +13,7 @@ final class PreviewModel {
     }
     /// Avisar o AppDelegate para atualizar o título da barra (percentuais do selecionado).
     var onSummaryChange: (() -> Void)?
+    var onSnapshot: ((StatusSnapshot?) -> Void)?
     var errorMessage: String?
     var isLoading = false
     private var loadTask: Task<Void, Never>?
@@ -62,6 +64,7 @@ final class PreviewModel {
                 if quota != .none { try await loader.refreshQuota(force: quota == .force) }
                 let next = try await loader.load()
                 snapshot = next
+                if !isFixture { onSnapshot?(next) }
                 if !availableProviders.contains(where: { $0.id == selectedID }) {
                     selectedID = availableProviders.first?.id
                 }
@@ -69,6 +72,40 @@ final class PreviewModel {
             } catch {
                 errorMessage = error.localizedDescription
             }
+        }
+    }
+
+    /// Opens `costs auth login` in a terminal; injectable for tests.
+    var launchLogin: (_ provider: String, _ executable: URL) throws -> Void = { provider, executable in
+        try TerminalLogin.launch(provider: provider, executable: executable)
+    }
+    /// Set after a login is launched: the next popover opening rereads the status.
+    var reloadAfterLogin = false
+
+    func login(_ providerID: String) {
+        guard !isFixture else { return }
+        do {
+            try launchLogin(providerID, loader.executableURL)
+            reloadAfterLogin = true
+        } catch {
+            errorMessage = "Não foi possível abrir o login: \(error.localizedDescription)"
+        }
+    }
+
+    /// Clipboard writer; injectable for tests.
+    var writeClipboard: (String) -> Void = { text in
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+    /// Command copied from an error banner, shown as "Copiado" for a moment.
+    var copiedCommand: String?
+
+    func copyCommand(_ command: String, feedback: Duration = .seconds(2)) {
+        writeClipboard(command)
+        copiedCommand = command
+        Task {
+            try? await Task.sleep(for: feedback)
+            if copiedCommand == command { copiedCommand = nil }
         }
     }
 

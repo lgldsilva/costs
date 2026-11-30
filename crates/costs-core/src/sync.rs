@@ -17,6 +17,8 @@ const ERROR_MAX: usize = 280;
 struct AgentResult {
     agent: String,
     outcome: Result<Vec<Row>, String>,
+    /// Falha esperada (host opcional inacessível): avisa sem falhar o sync.
+    tolerated: bool,
 }
 
 /// Coletor nativo: (agente, host) -> linhas.
@@ -58,7 +60,11 @@ fn collect_host(ctx: &SyncContext, host: &Host) -> Vec<AgentResult> {
             .into_iter()
             .map(|agent| {
                 let outcome = (ctx.native)(&agent, &host.name).map_err(|m| truncate(&m, ERROR_MAX));
-                AgentResult { agent, outcome }
+                AgentResult {
+                    agent,
+                    outcome,
+                    tolerated: false,
+                }
             })
             .collect();
     }
@@ -72,6 +78,7 @@ fn collect_host(ctx: &SyncContext, host: &Host) -> Vec<AgentResult> {
         .into_iter()
         .map(|(agent, res)| AgentResult {
             agent,
+            tolerated: host.optional && matches!(res, Err(CollectError::Unreachable(_))),
             outcome: res.map_err(error_message),
         })
         .collect()
@@ -127,12 +134,18 @@ fn record_results(
     let collected_at = format_ts(now);
     let mut failures = 0;
     for (host, results) in hosts.iter().zip(collected) {
-        for AgentResult { agent, outcome } in results {
+        for AgentResult {
+            agent,
+            outcome,
+            tolerated,
+        } in results
+        {
             match outcome {
                 Err(msg) => {
-                    failures += 1;
+                    failures += usize::from(!tolerated);
                     store.log_run(now, &host.name, &agent, "error", Some(&msg), 0)?;
-                    writeln!(err, "ERRO  {:<12} {:<10} {msg}", host.name, agent).ok();
+                    let label = if tolerated { "AVISO" } else { "ERRO " };
+                    writeln!(err, "{label} {:<12} {:<10} {msg}", host.name, agent).ok();
                 }
                 Ok(rows) => {
                     let kept = store_success(store, ctx, host, &agent, &rows, now, &collected_at)?;
@@ -187,6 +200,7 @@ mod tests {
             agents: agents.iter().map(|s| (*s).to_string()).collect(),
             path_prefix: None,
             source: HostSource::Remote,
+            optional: false,
         }
     }
 
@@ -325,6 +339,40 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].2.as_deref(), Some(context.as_str()));
         assert!(calls[0].1.last().unwrap().contains("collect --host 'srv'"));
+    }
+
+    #[test]
+    fn optional_host_unreachable_is_only_a_warning() {
+        let (_d, store, rules, now) = setup();
+        let runner = FakeRunner::new(Box::new(|_, _, _| exit(255, "refused")));
+        let sync_ctx = ctx(&runner, &rules, &no_native, None);
+        let laptop = Host {
+            optional: true,
+            ..ssh_host("laptop", &["claude", "pi"])
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let rc = run_sync(&store, &sync_ctx, &[&laptop], now, &mut out, &mut err).unwrap();
+        assert_eq!(rc, 0);
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.starts_with("AVISO laptop"), "{err}");
+        assert!(err.contains("host inacessivel, pulando o resto: refused"), "{err}");
+        // o historico continua registrando que a coleta nao aconteceu
+        assert_eq!(count(&store, "SELECT COUNT(*) FROM runs WHERE status = 'error'"), 1);
+    }
+
+    #[test]
+    fn optional_host_still_fails_on_other_errors() {
+        let (_d, store, rules, now) = setup();
+        let runner = FakeRunner::new(Box::new(|_, _, _| exit(127, "costs: not found")));
+        let sync_ctx = ctx(&runner, &rules, &no_native, Some("claude"));
+        let laptop = Host {
+            optional: true,
+            ..ssh_host("laptop", &["claude"])
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let rc = run_sync(&store, &sync_ctx, &[&laptop], now, &mut out, &mut err).unwrap();
+        assert_eq!(rc, 1);
+        assert!(String::from_utf8(err).unwrap().starts_with("ERRO  laptop"));
     }
 
     #[test]

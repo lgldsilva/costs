@@ -14,6 +14,9 @@ store.sqlite
 store.sqlite-*
 store.sqlite.*
 prices.json
+# Chaves de API do `costs auth` (nunca versionar)
+credentials.toml
+.credentials.toml.*.tmp
 *.log
 
 # Local do harness

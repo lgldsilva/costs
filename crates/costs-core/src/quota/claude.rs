@@ -38,27 +38,28 @@ fn token_from(ctx: &Ctx, raw: &Value, pi: bool) -> Result<String, Failure> {
     }
 }
 
-/// Candidatos de credencial: arquivo `~/.claude/.credentials.json` e, no macOS, o
-/// item "Claude Code-credentials" do Keychain. O login mais recente pode estar em
-/// qualquer um dos dois (o access token do arquivo expira em horas e o /login pode
-/// renovar só o Keychain), então quem escolhe é a validade do token, não a ordem.
-fn claude_creds_candidates(ctx: &Ctx) -> Vec<Value> {
+/// Credencial do arquivo `.credentials.json` (`$CLAUDE_CONFIG_DIR` ou `~/.claude`).
+fn claude_file_creds(ctx: &Ctx) -> Vec<Value> {
     let dir = ctx
         .env
         .var("CLAUDE_CONFIG_DIR")
         .map(std::path::PathBuf::from)
         .or_else(|| ctx.home_file(".claude"));
-    let mut out = Vec::new();
-    if let Some(dir) = dir {
-        let file = dir.join(".credentials.json");
-        if file.exists() {
-            out.extend(read_json(file));
-        }
+    let Some(dir) = dir else {
+        return Vec::new();
+    };
+    let file = dir.join(".credentials.json");
+    if file.exists() {
+        return read_json(file).into_iter().collect();
     }
-    if let Some(raw) = ctx.env.keychain_claude() {
-        out.extend(serde_json::from_str::<Value>(&raw).ok());
-    }
-    out
+    Vec::new()
+}
+
+/// Credencial do item "Claude Code-credentials" do Keychain (só macOS). Lida
+/// on-demand: `security find-generic-password` em toda consulta pode disparar
+/// prompt do Keychain para binário reassinado.
+fn keychain_creds(ctx: &Ctx) -> Option<Value> {
+    serde_json::from_str(&ctx.env.keychain_claude()?).ok()
 }
 
 fn pick_token(ctx: &Ctx) -> Result<String, Failure> {
@@ -71,7 +72,17 @@ fn pick_token(ctx: &Ctx) -> Result<String, Failure> {
         }
     }
     let mut combined = failure;
-    for creds in claude_creds_candidates(ctx) {
+    // Arquivo primeiro: token válido encerra sem tocar o Keychain.
+    for creds in claude_file_creds(ctx) {
+        match token_from(ctx, &creds, false) {
+            Ok(t) => return Ok(t),
+            Err(f) => combined = combined.most_specific(f),
+        }
+    }
+    // O login mais recente pode ter renovado só o Keychain (o access token do
+    // arquivo expira em horas): tenta lá só quando o arquivo não produziu
+    // token válido. Quem decide continua sendo a validade do token.
+    if let Some(creds) = keychain_creds(ctx) {
         match token_from(ctx, &creds, false) {
             Ok(t) => return Ok(t),
             Err(f) => combined = combined.most_specific(f),
@@ -325,6 +336,35 @@ mod tests {
         let e = t.run("claude", &http);
         assert!(e.ok, "{e:?}");
         assert!(http.header_seen("Authorization", "Bearer sekret-tok"));
+        // Fallback consulta o Keychain exatamente uma vez.
+        assert_eq!(t.keychain_calls(), 1);
+    }
+
+    #[test]
+    fn keychain_recovers_when_file_is_missing() {
+        let t = Fixture::new();
+        t.with_keychain_claude(&cred());
+        let http = FakeHttp::new().route("https://api.anthropic.com/", 200, BODY);
+        let e = t.run("claude", &http);
+        assert!(e.ok, "{e:?}");
+        assert!(http.header_seen("Authorization", "Bearer sekret-tok"));
+        assert_eq!(t.keychain_calls(), 1);
+    }
+
+    #[test]
+    fn valid_file_token_does_not_touch_keychain() {
+        // O arquivo resolve o token: nenhuma leitura do Keychain (rodar
+        // `security find-generic-password` a cada consulta pode disparar
+        // prompt do Keychain para binário reassinado).
+        let t = Fixture::new();
+        t.write_home(".claude/.credentials.json", &cred());
+        t.with_keychain_claude(&cred().replace("sekret-tok", "keychain-tok"));
+        let http = FakeHttp::new().route("https://api.anthropic.com/", 200, BODY);
+        let e = t.run("claude", &http);
+        assert!(e.ok, "{e:?}");
+        assert!(http.header_seen("Authorization", "Bearer sekret-tok"));
+        assert!(!http.header_seen("Authorization", "Bearer keychain-tok"));
+        assert_eq!(t.keychain_calls(), 0, "Keychain só é lido quando o arquivo falha");
     }
 
     #[test]

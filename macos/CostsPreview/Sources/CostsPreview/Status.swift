@@ -38,6 +38,7 @@ struct Provider: Decodable, Identifiable {
     let subscriptionUSDMonth: Double?
     let plan: String?
     let balance: String?
+    let error: String?
     let errorText: String?
     let errorHint: String?
     let errorIcon: String?
@@ -48,6 +49,8 @@ struct Provider: Decodable, Identifiable {
     let resets: ResetCredits?
     let resetsWeek: ResetCredits?
     let priorityHint: String?
+    /// `costs auth login <id>` can fix the current error (missing/refused/expired credential).
+    let login: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id, windows, agents, balance, ok, stale, updated, resets
@@ -55,11 +58,13 @@ struct Provider: Decodable, Identifiable {
         case costUSD = "cost_usd"
         case subscriptionUSDMonth = "subscription_usd_month"
         case plan
+        case error
         case errorText = "error_text"
         case errorHint = "error_hint"
         case errorIcon = "error_icon"
         case exhaustedReset = "exhausted_reset"
         case priorityHint = "priority_hint"
+        case login
     }
 
     init(from decoder: Decoder) throws {
@@ -71,6 +76,7 @@ struct Provider: Decodable, Identifiable {
         subscriptionUSDMonth = try values.decodeIfPresent(Double.self, forKey: .subscriptionUSDMonth)
         plan = try values.decodeIfPresent(String.self, forKey: .plan)
         balance = try values.decodeIfPresent(String.self, forKey: .balance)
+        error = try values.decodeIfPresent(String.self, forKey: .error)
         errorText = try values.decodeIfPresent(String.self, forKey: .errorText)
         errorHint = try values.decodeIfPresent(String.self, forKey: .errorHint)
         errorIcon = try values.decodeIfPresent(String.self, forKey: .errorIcon)
@@ -81,6 +87,7 @@ struct Provider: Decodable, Identifiable {
         resets = try values.decodeIfPresent(ResetCredits.self, forKey: .resets)
         resetsWeek = try values.decodeIfPresent(ResetCredits.self, forKey: .resetsWeek)
         priorityHint = try values.decodeIfPresent(String.self, forKey: .priorityHint)
+        login = try values.decodeIfPresent(Bool.self, forKey: .login)
     }
 }
 

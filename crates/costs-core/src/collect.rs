@@ -357,6 +357,7 @@ mod tests {
             agents: vec![],
             path_prefix: Some("export PATH=\"$HOME/.local/bin:$PATH\"".into()),
             source: HostSource::Remote,
+            optional: false,
         }
     }
 

@@ -170,6 +170,24 @@ fn header(out: &mut dyn Write, c: &MenuCtx, spend: f64) -> Result<(), Box<dyn st
                     Some(m) => format!("--{} · assinatura inativa ({m} não somado)", row.name),
                     None => format!("--{} · assinatura inativa", row.name),
                 },
+                // Sem sinal de quota: com preço só no config, lista como não
+                // somado (o resolve não declarou nada, igual ao status); com
+                // preço resolvido mantém o valor, que é ambiguidade, não refutação.
+                crate::subs::SubscriptionState::Unverified => match monthly {
+                    Some(m) => format!("--{} · {m}", row.name),
+                    None => match configured {
+                        Some(v) => format!(
+                            "--{} · plano {} não confirmado ({v} não somado)",
+                            row.name,
+                            row.plan.unwrap_or("ativo")
+                        ),
+                        None => format!(
+                            "--{} · plano {} não confirmado (preço n/d)",
+                            row.name,
+                            row.plan.unwrap_or("ativo")
+                        ),
+                    },
+                },
                 _ => match monthly {
                     Some(m) if row.discovered => {
                         format!("--{} · {m} (plano {} detectado)", row.name, row.plan.unwrap_or("ativo"))
@@ -252,6 +270,9 @@ fn provider_block(out: &mut dyn Write, c: &MenuCtx, idx: usize) -> Result<(), Bo
     }
     if let Some(line) = error_line(entry, provider) {
         detail(out, line.trim_start_matches('-'), None)?;
+        if let Some(action) = login_action(entry, provider, c.exe) {
+            detail(out, "🔐 Entrar / trocar credencial…", Some(&action))?;
+        }
     }
     if !windows.is_empty() {
         writeln!(out, "-----")?;
@@ -306,7 +327,17 @@ fn provider_block(out: &mut dyn Write, c: &MenuCtx, idx: usize) -> Result<(), Bo
     Ok(())
 }
 
-/// `--🔑 login expirado · faça login: grok login` quando a última consulta falhou.
+/// Abre o Terminal no `costs auth login` quando o erro é de credencial resolvível.
+fn login_action(entry: &Value, provider: &str, exe: &str) -> Option<String> {
+    if entry.get("ok").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let code = entry.get("error").and_then(Value::as_str)?;
+    costs_core::quota::auth::can_login(provider, code)
+        .then(|| format!("terminal=true refresh=true bash='{exe}' param1=auth param2=login param3={provider}"))
+}
+
+/// `--🔑 login expirado · renove: costs auth login grok` quando a última consulta falhou.
 fn error_line(entry: &Value, provider: &str) -> Option<String> {
     if entry.get("ok").and_then(Value::as_bool) == Some(true) {
         return None;
@@ -357,7 +388,6 @@ fn footer(out: &mut dyn Write, exe: &str, month: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Escreve o menu completo.
 /// Linha de assinatura para o menu: configurada ou descoberta pela detecção.
 struct SubRow<'a> {
     name: String,
@@ -369,66 +399,81 @@ struct SubRow<'a> {
     discovered: bool,
 }
 
-/// Assinaturas a listar: as configuradas (todas, com o estado detectado) mais
-/// planos pagos descobertos que ainda não têm entrada no config.
+/// Assinaturas a listar, com o mesmo total de `costs status`: um único resolve
+/// por provedor de quota (todas as `[[subscriptions]]` do mesmo provedor
+/// resolvem para o mesmo resultado — o plano detectado decide o preço —, somar
+/// por entrada duplicava o valor), planos pagos descobertos sem entrada no
+/// config e uma linha por assinatura sem provedor de quota.
 fn subscription_rows<'a>(c: &'a MenuCtx) -> Vec<SubRow<'a>> {
     let mut rows = Vec::new();
-    for s in &c.cfg.subscriptions {
-        let resolved = s.provider.as_deref().and_then(|p| {
-            crate::subs::resolve(
-                p,
-                crate::subs::entry_for(p, &c.cfg.quota.providers, c.entries),
-                &c.cfg.subscriptions,
-            )
-        });
-        let plan = s
-            .provider
-            .as_deref()
-            .and_then(|p| crate::subs::entry_for(p, &c.cfg.quota.providers, c.entries))
-            .and_then(crate::subs::entry_plan);
-        match resolved {
-            Some(r) => rows.push(SubRow {
-                name: s.name.clone(),
-                plan,
-                state: r.state,
-                usd_month: r.usd_month,
-                configured: r.configured,
-                counted_monthly: r.counted_monthly(),
-                discovered: false,
-            }),
-            None => rows.push(SubRow {
-                name: s.name.clone(),
-                plan,
-                state: crate::subs::SubscriptionState::Active,
-                usd_month: Some(s.monthly_usd),
-                configured: Some(s.monthly_usd),
-                counted_monthly: s.monthly_usd,
-                discovered: false,
-            }),
-        }
-    }
     for provider in &c.cfg.quota.providers {
-        let configured = c
+        let entry = crate::subs::entry_for(provider, &c.cfg.quota.providers, c.entries);
+        let configured: Vec<_> = c
             .cfg
             .subscriptions
             .iter()
-            .any(|s| s.provider.as_deref() == Some(provider.as_str()));
-        if configured {
-            continue;
-        }
-        let entry = crate::subs::entry_for(provider, &c.cfg.quota.providers, c.entries);
-        if let Some(r) = crate::subs::resolve(provider, entry, &c.cfg.subscriptions)
-            && r.state == crate::subs::SubscriptionState::Active
-            && r.usd_month.is_some()
-        {
-            rows.push(SubRow {
-                name: provider_name(provider).to_owned(),
+            .filter(|s| s.provider.as_deref() == Some(provider.as_str()))
+            .collect();
+        let resolved = crate::subs::resolve(provider, entry, &c.cfg.subscriptions);
+        match (configured.as_slice(), resolved) {
+            // Uma linha por provider. Com várias entradas configuradas, o nome
+            // é o do provedor: a linha representa a assinatura detectada, não
+            // uma entrada específica do config.
+            ([first, ..], Some(r)) => rows.push(SubRow {
+                name: if configured.len() == 1 {
+                    first.name.clone()
+                } else {
+                    provider_name(provider).to_owned()
+                },
                 plan: entry.and_then(crate::subs::entry_plan),
                 state: r.state,
                 usd_month: r.usd_month,
                 configured: r.configured,
                 counted_monthly: r.counted_monthly(),
-                discovered: true,
+                discovered: false,
+            }),
+            ([], Some(r)) if r.state == crate::subs::SubscriptionState::Active && r.usd_month.is_some() => {
+                rows.push(SubRow {
+                    name: provider_name(provider).to_owned(),
+                    plan: entry.and_then(crate::subs::entry_plan),
+                    state: r.state,
+                    usd_month: r.usd_month,
+                    configured: r.configured,
+                    counted_monthly: r.counted_monthly(),
+                    discovered: true,
+                });
+            }
+            // Resolve sem nada a declarar (ex.: só override de plano e quota sem
+            // sinal): o status também não soma; lista como não somado em vez de
+            // contar o preço do config sozinho.
+            ([first, ..], None) => rows.push(SubRow {
+                name: first.name.clone(),
+                plan: None,
+                state: crate::subs::SubscriptionState::Unverified,
+                usd_month: None,
+                configured: Some(first.monthly_usd),
+                counted_monthly: 0.0,
+                discovered: false,
+            }),
+            _ => {}
+        }
+    }
+    // Assinaturas sem provedor de quota (ou sem provedor) continuam valendo,
+    // uma linha por entrada com o próprio preço, igual ao total do status.
+    for s in &c.cfg.subscriptions {
+        let unmatched = s
+            .provider
+            .as_deref()
+            .is_none_or(|p| !c.cfg.quota.providers.iter().any(|q| q == p));
+        if unmatched {
+            rows.push(SubRow {
+                name: s.name.clone(),
+                plan: None,
+                state: crate::subs::SubscriptionState::Active,
+                usd_month: Some(s.monthly_usd),
+                configured: Some(s.monthly_usd),
+                counted_monthly: s.monthly_usd,
+                discovered: false,
             });
         }
     }
@@ -489,6 +534,8 @@ fn free_bonus_block(out: &mut dyn Write, c: &MenuCtx) -> Result<(), Box<dyn std:
     Ok(())
 }
 
+/// Escreve o menu completo: cabeçalho com totais, ordem de uso, blocos por
+/// provedor e ações.
 pub fn render(out: &mut dyn Write, c: &MenuCtx) -> Result<(), Box<dyn std::error::Error>> {
     let spend = c.store.month_spend(c.month)?;
     header(out, c, spend)?;
@@ -579,9 +626,21 @@ mod tests {
         let e = json!({"ok": false, "error": "expired"});
         assert_eq!(
             error_line(&e, "codex").unwrap(),
-            "--🔑 login expirado · faça login: codex login"
+            "--🔑 login expirado · renove: costs auth login codex"
         );
         assert!(error_line(&json!({"ok": true, "error": null}), "codex").is_none());
+    }
+
+    #[test]
+    fn login_action_only_for_resolvable_credential_errors() {
+        let action = login_action(&json!({"ok": false, "error": "nokey"}), "zai", "/bin/costs").unwrap();
+        assert_eq!(
+            action,
+            "terminal=true refresh=true bash='/bin/costs' param1=auth param2=login param3=zai"
+        );
+        assert!(login_action(&json!({"ok": false, "error": "http"}), "zai", "/bin/costs").is_none());
+        assert!(login_action(&json!({"ok": false, "error": "nocred"}), "antigravity", "/b").is_none());
+        assert!(login_action(&json!({"ok": true, "error": "auth"}), "zai", "/b").is_none());
     }
 
     #[test]
@@ -710,6 +769,155 @@ name = "mac"
         );
         assert!(text.contains("Codex (plus) ·"), "{text}");
         assert!(text.contains("--Assinatura · US$ 20.00/mês"), "{text}");
+    }
+
+    /// Snapshot do `costs status` com o mesmo config/entries, para comparar totais.
+    fn status_snapshot_cfg(cfg: &str, entries: Vec<Value>) -> Value {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("s.sqlite"), "", utc_now()).unwrap();
+        let cfg = parse_config(cfg).unwrap();
+        let ctx = crate::status::StatusCtx {
+            store: &store,
+            cfg: &cfg,
+            entries: &entries,
+            now: 1000.0,
+            month: "2026-10",
+        };
+        crate::status::snapshot(&ctx).unwrap()
+    }
+
+    /// Config canônico do issue #23: override de plano + default no mesmo provider.
+    const DUPLICATED_SUB_CFG: &str = r#"
+[quota]
+providers = ["claude"]
+[[hosts]]
+name = "mac"
+[[subscriptions]]
+name = "Claude Max"
+provider = "claude"
+plan = "max 5x"
+monthly_usd = 100.0
+[[subscriptions]]
+name = "Claude"
+provider = "claude"
+monthly_usd = 20.0
+"#;
+
+    /// Label da linha de total de assinaturas, sem os atributos do SwiftBar.
+    fn menu_subscription_total(text: &str) -> String {
+        text.lines()
+            .find(|line| line.starts_with("Assinaturas · "))
+            .unwrap_or_else(|| panic!("sem linha de total de assinaturas: {text}"))
+            .split(" | ")
+            .next()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn two_subs_same_provider_are_counted_once() {
+        // As duas [[subscriptions]] do mesmo provider resolvem para o MESMO
+        // resultado (o plano detectado decide o preço); somar por entrada
+        // listava e somava o preço duas vezes no cabeçalho.
+        let text = render_cfg(DUPLICATED_SUB_CFG, vec![json!({"plan": "Max 5x", "ok": true})]);
+        assert!(text.contains("Assinaturas · US$ 100.00/mês"), "{text}");
+        // Linha única agregada com o nome do provedor, não uma por entrada.
+        assert!(
+            text.contains("--Claude · US$ 100.00/mês | font=Menlo size=11"),
+            "{text}"
+        );
+        assert!(!text.contains("--Claude Max ·"), "{text}");
+    }
+
+    #[test]
+    fn plan_filter_mismatch_does_not_add_a_second_row() {
+        // Sub com filtro de plano que não casa com o detectado não soma de novo:
+        // um único resolve por provider, igual ao total de `costs status`.
+        let text = render_cfg(
+            r#"
+[quota]
+providers = ["claude"]
+[[hosts]]
+name = "mac"
+[[subscriptions]]
+name = "Claude Max"
+provider = "claude"
+plan = "max 5x"
+monthly_usd = 100.0
+[[subscriptions]]
+name = "Claude Pro"
+provider = "claude"
+plan = "pro"
+monthly_usd = 20.0
+"#,
+            vec![json!({"plan": "Pro", "ok": true})],
+        );
+        assert!(text.contains("Assinaturas · US$ 20.00/mês"), "{text}");
+        assert!(text.contains("--Claude · US$ 20.00/mês"), "{text}");
+    }
+
+    #[test]
+    fn subscription_total_matches_status() {
+        // Done-when do issue #23: total do menubar == subscriptions_usd_month.
+        let entries = vec![json!({"plan": "Max 5x", "ok": true})];
+        let text = render_cfg(DUPLICATED_SUB_CFG, entries.clone());
+        let v = status_snapshot_cfg(DUPLICATED_SUB_CFG, entries);
+        let expected = format!(
+            "Assinaturas · US$ {}/mês",
+            commas(v["subscriptions_usd_month"].as_f64().unwrap(), 2)
+        );
+        assert_eq!(menu_subscription_total(&text), expected);
+    }
+
+    #[test]
+    fn plan_filter_without_quota_signal_is_listed_not_summed() {
+        // Só override de plano (sem default) e entrada de quota sem sinal: o
+        // resolve não declara nada; o status não soma; o menubar lista como
+        // não somado em vez de somar o preço do config sozinho.
+        let text = render_cfg(
+            r#"
+[quota]
+providers = ["claude"]
+[[hosts]]
+name = "mac"
+[[subscriptions]]
+name = "Claude Max"
+provider = "claude"
+plan = "max 5x"
+monthly_usd = 100.0
+"#,
+            vec![json!({})],
+        );
+        assert!(text.contains("Assinaturas · US$ 0.00/mês"), "{text}");
+        assert!(
+            text.contains("--Claude Max · plano ativo não confirmado (US$ 100.00/mês não somado)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn subs_without_quota_provider_count_each_configured_price() {
+        // Sem provedor de quota (ou sem provedor), cada [[subscriptions]] conta
+        // o próprio preço — mesmo algoritmo do total de `costs status`.
+        let text = render_cfg(
+            r#"
+[quota]
+providers = ["deepseek"]
+[[hosts]]
+name = "mac"
+[[subscriptions]]
+name = "Antigravity"
+provider = "antigravity"
+monthly_usd = 10.0
+[[subscriptions]]
+name = "Cursor"
+monthly_usd = 20.0
+"#,
+            vec![json!({})],
+        );
+        assert!(text.contains("Assinaturas · US$ 30.00/mês"), "{text}");
+        assert!(text.contains("--Antigravity · US$ 10.00/mês"), "{text}");
+        assert!(text.contains("--Cursor · US$ 20.00/mês"), "{text}");
     }
 
     #[test]

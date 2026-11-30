@@ -194,6 +194,7 @@ mod tests {
             } else {
                 HostSource::Remote
             },
+            optional: false,
         }
     }
 

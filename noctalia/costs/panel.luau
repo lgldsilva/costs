@@ -266,6 +266,20 @@ local function agents_section(p)
   return ui.column({ gap = 7 }, section)
 end
 
+local function shell_quote(value)
+  return "'" .. string.gsub(value, "'", "'\\''") .. "'"
+end
+
+-- Erro de credencial: abre um terminal no `costs auth login`, que pede a API key ou
+-- roda o login do harness e já atualiza o cache; --pause segura a janela até Enter.
+local function login_provider(id)
+  noctalia.runInTerminal(shell_quote(costs_bin) .. " auth login " .. shell_quote(id) .. " --pause")
+  -- Fecha só depois do spawn: fechar já descarrega o runtime e cancela o terminal.
+  noctalia.runAsync({ "/bin/sh", "-c", "true" }, function()
+    panel.close()
+  end)
+end
+
 local function provider_card(p, rank)
   local windows = p["windows"] or {}
   local children = {}
@@ -323,16 +337,26 @@ local function provider_card(p, rank)
     if not no_data then
       message = message .. " · mostrando último valor"
     end
+    local error_row = {
+      ui.glyph({ name = "alert-circle", size = 14, color = "error" }),
+      ui.label({ text = message, fontSize = 12, color = "error", maxLines = 2 }),
+    }
+    if p["login"] == true then
+      table.insert(error_row, ui.spacer({ flexGrow = 1 }))
+      table.insert(error_row, ui.button({
+        text = "Entrar",
+        glyph = "key",
+        tooltip = "Abre um terminal em costs auth login " .. p["id"],
+        onClick = function() login_provider(p["id"]) end,
+      }))
+    end
     table.insert(children, ui.row({
       fill = "error/0.10",
       radius = 9,
       padding = 10,
       align = "center",
       gap = 8,
-    }, {
-      ui.glyph({ name = "alert-circle", size = 14, color = "error" }),
-      ui.label({ text = message, fontSize = 12, color = "error", maxLines = 2 }),
-    }))
+    }, error_row))
   end
 
   if #windows == 0 then

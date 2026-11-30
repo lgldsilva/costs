@@ -10,8 +10,17 @@ pub trait Env {
     /// Valor da variável; vazia conta como ausente.
     fn var(&self, key: &str) -> Option<String>;
     fn home(&self) -> Option<PathBuf>;
+    /// Diretório de configuração do costs (o do `config.toml`), para o `credentials.toml`.
+    fn config_dir(&self) -> Option<PathBuf> {
+        None
+    }
     /// JSON de credencial do Claude Code no Keychain (só macOS, quando o arquivo não existe).
     fn keychain_claude(&self) -> Option<String> {
+        None
+    }
+    /// JSON de `agy -p /usage` (modo plan, zero turnos). `None`: CLI ausente ou desligado;
+    /// `Some(Err)`: o CLI existe mas falhou ou passou do limite de tempo.
+    fn antigravity_usage(&self) -> Option<Result<String, String>> {
         None
     }
 }
@@ -31,6 +40,10 @@ impl Env for RealEnv {
             .or_else(|| directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf()))
     }
 
+    fn config_dir(&self) -> Option<PathBuf> {
+        crate::config::default_paths().config.parent().map(PathBuf::from)
+    }
+
     fn keychain_claude(&self) -> Option<String> {
         if !cfg!(target_os = "macos") {
             return None;
@@ -44,6 +57,14 @@ impl Env for RealEnv {
         out.status
             .success()
             .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    fn antigravity_usage(&self) -> Option<Result<String, String>> {
+        if self.var("COSTS_AGY_CLI").as_deref() == Some("0") {
+            return None;
+        }
+        let bin = super::agy_cli::find_bin(self)?;
+        Some(super::agy_cli::run_usage(&bin))
     }
 }
 

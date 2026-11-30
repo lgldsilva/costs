@@ -72,6 +72,8 @@ pub struct Host {
     pub agents: Vec<String>,
     pub path_prefix: Option<String>,
     pub source: HostSource,
+    /// Máquina que pode estar desligada: inacessível vira aviso, não falha o sync.
+    pub optional: bool,
 }
 
 impl Host {
@@ -157,6 +159,7 @@ struct RawHost {
     path_prefix: Option<String>,
     enabled: Option<bool>,
     source: Option<String>,
+    optional: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -293,6 +296,7 @@ fn parse_host(h: RawHost, default_agents: &[String]) -> Result<Host, ConfigError
         agents: h.agents.unwrap_or_else(|| default_agents.to_vec()),
         path_prefix: h.path_prefix,
         source,
+        optional: h.optional.unwrap_or(false),
     })
 }
 

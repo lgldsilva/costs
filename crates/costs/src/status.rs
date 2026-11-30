@@ -222,6 +222,7 @@ pub fn snapshot(ctx: &StatusCtx<'_>) -> Result<Value, Box<dyn Error>> {
             "error_text": error.map(quota_error_text),
             "error_icon": error.map(quota_error_icon),
             "error_hint": error.and_then(|e| quota_error_hint(e, provider)),
+            "login": error.is_some_and(|e| costs_core::quota::auth::can_login(provider, e)),
             "stale": quota_stale(entry, ctx.now),
             "exhausted_reset": exhausted_reset(entry, ctx.now),
             "resets": reset_credits(entry, ctx.now),
@@ -636,6 +637,8 @@ name = "mac"
         let retained = &v["providers"][1];
         assert_eq!(retained["id"], "deepseek");
         assert_eq!(retained["error"], "expired");
+        assert_eq!(retained["login"], true, "erro de credencial oferece login");
+        assert_eq!(v["providers"][0]["login"], false);
         assert_eq!(retained["windows"][0]["used_pct"], 0.0);
         assert!(retained["priority_hint"].as_str().unwrap().contains("consulta de cota"));
     }
