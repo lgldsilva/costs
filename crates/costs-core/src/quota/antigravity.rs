@@ -68,7 +68,8 @@ fn from_payload(ctx: &Ctx) -> Result<Partial, Failure> {
     let v: Value = serde_json::from_str(&raw).map_err(|_| Failure::Parse)?;
     let mut partial = parse(&v, ctx.now).ok_or(Failure::Parse)?;
     // o payload é do último render do statusline, não de agora
-    partial.data_at = observed_at(&path).filter(|t| *t < ctx.now);
+    // gravado durante a consulta (mtime depois do `now`) ainda é dado de agora
+    partial.data_at = observed_at(&path).map(|t| t.min(ctx.now));
     Ok(partial)
 }
 
@@ -292,6 +293,27 @@ mod tests {
             [Some(26), Some(50), Some(100)],
             "último dado bom do CLI, não o payload"
         );
+    }
+
+    /// Regressão (review do PR público #15): o statusline gravou o payload enquanto o
+    /// `agy` rodava e falhava (mtime depois do `now` capturado antes da consulta); o
+    /// `data_at` era descartado e o payload recém-escrito era recusado como velho.
+    #[test]
+    fn cli_failure_with_payload_written_during_the_query_uses_it() {
+        let t = Fixture::new();
+        let path = t.cache_dir().join(PAYLOAD_FILE);
+        std::fs::write(&path, PAYLOAD).unwrap();
+        let later = std::time::UNIX_EPOCH + std::time::Duration::from_secs(t.now as u64 + 3);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        t.with_antigravity_cli_failure();
+        let e = t.run("antigravity", &FakeHttp::new());
+        assert!(e.ok, "{e:?}");
+        assert_eq!(e.data_at, Some(t.now), "mtime no futuro é limitado ao now");
     }
 
     #[test]
