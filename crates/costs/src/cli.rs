@@ -99,6 +99,11 @@ pub enum Command {
         #[arg(long)]
         if_stale: bool,
     },
+    /// Credenciais de quota: origem, teste, troca de API key e login
+    Auth {
+        #[command(subcommand)]
+        action: Option<AuthCmd>,
+    },
     /// Saída no formato do SwiftBar (legado)
     Menubar {
         /// Tempo que você tem para usar (ex.: 5h, 2d); padrão: quota.horizon
@@ -191,6 +196,45 @@ pub enum Command {
         apply: bool,
     },
 }
+
+#[derive(Debug, Subcommand)]
+pub enum AuthCmd {
+    /// De onde vem cada credencial e como foi a última consulta (sem rede; padrão)
+    Status,
+    /// Consulta a API com cada credencial, sem mexer no cache (sai 1 se algum provedor falhar)
+    Test {
+        /// Provedores (padrão: quota.providers do config)
+        #[arg(value_parser = PossibleValuesParser::new(PROVIDERS))]
+        providers: Vec<String>,
+    },
+    /// Grava uma API key no credentials.toml (lida do stdin, validada na API antes)
+    Set {
+        #[arg(value_parser = PossibleValuesParser::new(API_KEY_PROVIDER_IDS))]
+        provider: String,
+        /// Guarda como reserva (tentada só depois de 401/403 nas outras)
+        #[arg(long)]
+        append: bool,
+        /// Grava sem consultar a API
+        #[arg(long)]
+        skip_check: bool,
+    },
+    /// Remove as chaves do provedor do credentials.toml
+    Remove {
+        #[arg(value_parser = PossibleValuesParser::new(API_KEY_PROVIDER_IDS))]
+        provider: String,
+    },
+    /// Renova o acesso: pede a API key ou roda o login do harness (claude/codex/grok)
+    Login {
+        #[arg(value_parser = PossibleValuesParser::new(PROVIDERS))]
+        provider: String,
+        /// Espera Enter no fim (para terminais abertos pela UI)
+        #[arg(long)]
+        pause: bool,
+    },
+}
+
+const PROVIDERS: [&str; 8] = costs_core::quota::PROVIDERS;
+pub const API_KEY_PROVIDER_IDS: [&str; 4] = ["zai", "opencode-go", "deepseek", "openrouter"];
 
 impl Command {
     /// Dimensão do `report --by` já validada pelo clap.

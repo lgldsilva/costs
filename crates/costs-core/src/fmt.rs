@@ -38,19 +38,12 @@ pub fn quota_error_icon(code: &str) -> &'static str {
 
 /// Como resolver o erro, por provider; `None` quando não depende do usuário.
 pub fn quota_error_hint(code: &str, provider: &str) -> Option<String> {
-    let login = match provider {
-        "claude" => Some("abra o Claude Code (/login)"),
-        "codex" => Some("codex login"),
-        "xai" => Some("grok login (ou use o grok/pi para renovar)"),
-        _ => None,
-    };
-    if code == "nocred" && provider == "antigravity" {
-        return Some("abra o Antigravity CLI: o statusline grava a cota local".to_owned());
+    use crate::quota::auth::{Login, can_login, login_for, needs_login};
+    if can_login(provider, code) {
+        return Some(format!("renove: costs auth login {provider}"));
     }
-    match (code, login) {
-        ("nocred" | "expired" | "auth", Some(cmd)) => Some(format!("faça login: {cmd}")),
-        ("nokey" | "auth", None) => Some("configure a API key (env ou auth.json do pi/opencode)".to_owned()),
-        ("nocred" | "expired", None) => Some("faça login no agente do provedor".to_owned()),
+    match login_for(provider) {
+        Some(Login::Manual(msg)) if needs_login(code) => Some(msg.to_owned()),
         _ => None,
     }
 }
@@ -175,10 +168,19 @@ mod tests {
         assert_eq!(quota_error_icon("http"), "🌐");
         assert_eq!(
             quota_error_hint("expired", "xai").unwrap(),
-            "faça login: grok login (ou use o grok/pi para renovar)"
+            "renove: costs auth login xai"
         );
-        assert!(quota_error_hint("auth", "deepseek").unwrap().contains("API key"));
+        assert_eq!(
+            quota_error_hint("nokey", "deepseek").unwrap(),
+            "renove: costs auth login deepseek"
+        );
+        assert!(
+            quota_error_hint("nocred", "antigravity")
+                .unwrap()
+                .contains("Antigravity")
+        );
         assert!(quota_error_hint("http", "claude").is_none());
+        assert!(quota_error_hint("auth", "copilot").is_none());
     }
     use proptest::prelude::*;
     use serde_json::json;

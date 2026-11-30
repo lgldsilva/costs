@@ -458,6 +458,7 @@ mod tests {
             env: &ctx,
             now: ctx.now,
             enrich_resets: true,
+            pin: None,
         };
         assert!(obtain_keypair(&c, "invalid-key-id.testsecret", "invalid-key-id", b"testsecret").is_none());
     }

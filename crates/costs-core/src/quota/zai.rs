@@ -78,10 +78,7 @@ pub fn parse(v: &Value) -> Option<Partial> {
 }
 
 pub fn fetch(ctx: &Ctx) -> Result<Partial, Failure> {
-    let key = ctx
-        .api_key("zai", &["ZAI_API_KEY", "Z_AI_API_KEY"])
-        .ok_or(Failure::NoKey)?;
-    let body = ctx.get(URL, &bearer(&key, &[]))?;
+    let (key, body) = ctx.try_keys("zai", |key| Ok((key.to_owned(), ctx.get(URL, &bearer(key, &[]))?)))?;
     let mut p = parse(&serde_json::from_str(&body).map_err(|_| Failure::Parse)?).ok_or(Failure::Parse)?;
     // Best-effort enrichment: any failure here keeps the quota result untouched. Skipped
     // (previous credits kept by `apply_partial`) unless `quota::fetch` allowed it.

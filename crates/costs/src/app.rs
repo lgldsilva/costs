@@ -25,7 +25,8 @@ use costs_core::service::{self, HostEnv};
 use costs_core::store::{Store, utc_now};
 use costs_core::sync::{SyncContext, run_sync};
 
-use crate::cli::{Cli, Command, STDIN_MARK};
+use crate::auth_cmd;
+use crate::cli::{AuthCmd, Cli, Command, STDIN_MARK};
 use crate::menubar::{self, MenuCtx};
 use crate::quota_cmd;
 use crate::service_cmd::{self, Request};
@@ -377,6 +378,19 @@ fn cmd_quota(cli: &Cli, paths: &Paths, mode: quota_cmd::Fetch, out: &mut dyn Wri
     Ok(0)
 }
 
+fn cmd_auth(cli: &Cli, paths: &Paths, cmd: &AuthCmd, input: &mut dyn Read, out: &mut dyn Write) -> Outcome {
+    let cfg = load_cfg(cli, paths)?;
+    let cache_dir = quota::default_cache_dir(&quota::RealEnv);
+    let deps = auth_cmd::Deps {
+        http: &quota::UreqClient,
+        env: &quota::RealEnv,
+        now: Utc::now().timestamp(),
+        cache_dir: &cache_dir,
+        shell: &auth_cmd::RealShell,
+    };
+    auth_cmd::run(&deps, cmd, &cfg.quota.providers, input, out)
+}
+
 fn cmd_menubar(cli: &Cli, paths: &Paths, horizon: Option<&str>, out: &mut dyn Write) -> Outcome {
     let cfg = load_cfg(cli, paths)?;
     let horizon_s = match horizon {
@@ -619,6 +633,7 @@ pub fn run(cli: &Cli, input: &mut dyn Read, out: &mut dyn Write, err: &mut dyn W
         Command::Quota { refresh, if_stale } => {
             cmd_quota(cli, &paths, quota_cmd::Fetch::from_flags(*refresh, *if_stale), out)
         }
+        Command::Auth { action } => cmd_auth(cli, &paths, action.as_ref().unwrap_or(&AuthCmd::Status), input, out),
         Command::Menubar { horizon } => cmd_menubar(cli, &paths, horizon.as_deref(), out),
         Command::Status { month } => cmd_status(cli, &paths, month.as_deref(), out),
         Command::Prices => cmd_prices(&paths, out, err),

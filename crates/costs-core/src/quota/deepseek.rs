@@ -37,8 +37,7 @@ pub fn parse(v: &Value) -> Partial {
 }
 
 pub fn fetch(ctx: &Ctx) -> Result<Partial, Failure> {
-    let key = ctx.api_key("deepseek", &["DEEPSEEK_API_KEY"]).ok_or(Failure::NoKey)?;
-    let body = ctx.get(URL, &bearer(&key, &[]))?;
+    let body = ctx.try_keys("deepseek", |key| ctx.get(URL, &bearer(key, &[])))?;
     Ok(parse(&serde_json::from_str(&body).map_err(|_| Failure::Parse)?))
 }
 

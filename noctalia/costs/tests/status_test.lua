@@ -296,6 +296,22 @@ hf.env.onShow()
 assert(find_tile(hf.tree, "Codex") ~= nil, "onShow restores every provider")
 print("PASS providers can be hidden and restored from the UI")
 
+local hl = harness("panel", { providers = {
+  { id = "codex", ok = false, error = "expired", error_text = "login expirado", login = true },
+} })
+hl.update()
+local enter = assert(find_button_text(hl.tree, "Entrar"), "credential errors offer a login button")
+enter.props.onClick()
+assert(#hl.terminals == 1, "login opens exactly one terminal")
+assert(hl.terminals[1] == "'costs' auth login 'codex' --pause", "login command: " .. hl.terminals[1])
+assert(hl.closed == true, "panel closes after the terminal spawn lands")
+local hn = harness("panel", { providers = {
+  { id = "codex", ok = false, error = "http", error_text = "falha de rede/API", login = false },
+} })
+hn.update()
+assert(find_button_text(hn.tree, "Entrar") == nil, "network errors have nothing to log into")
+print("PASS credential errors open costs auth login in a terminal")
+
 local hw = harness("widget", { providers = {
   { id = "codex", windows = {
     { label = "mês", kind = "month", used_pct = 30, color = "green", reset = "3d" },

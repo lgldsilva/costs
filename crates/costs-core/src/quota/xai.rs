@@ -66,15 +66,6 @@ fn oauth_token(ctx: &Ctx, auth: Option<Value>) -> Result<String, Failure> {
     }
 }
 
-fn opencode_auth_xdg(ctx: &Ctx) -> Option<Value> {
-    let base = ctx
-        .env
-        .var("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| ctx.home_file(".local/share"))?;
-    read_json(base.join("opencode/auth.json"))
-}
-
 /// Primeira fonte com token vivo; sem nenhuma, `Expired` se alguma tinha token vencido.
 fn pick_token(ctx: &Ctx) -> Result<String, Failure> {
     let mut failure = Failure::NoCred;
@@ -82,7 +73,7 @@ fn pick_token(ctx: &Ctx) -> Result<String, Failure> {
         let r = match src {
             "grok" => grok_token(ctx),
             "pi" => oauth_token(ctx, ctx.pi_auth()),
-            _ => oauth_token(ctx, opencode_auth_xdg(ctx)),
+            _ => oauth_token(ctx, ctx.opencode_auth()),
         };
         match r {
             Ok(t) => return Ok(t),

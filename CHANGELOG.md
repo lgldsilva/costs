@@ -2,10 +2,35 @@
 
 ## Unreleased
 
+- Quota do Antigravity consultada ativamente com `agy -p /usage` (modo plan, `--sandbox`,
+  timeout de 30 s), usando o login do próprio `agy`: antes só vinha do
+  `antigravity-payload.json` do statusline, que parava de atualizar quando o Antigravity
+  não era aberto (ficou um mês velho). Respostas com turnos ou tokens gastos são
+  recusadas; sem o CLI (ou com saída inválida) volta ao payload. O binário vem de
+  `COSTS_AGY_BIN`, do `PATH` ou de `~/.local/bin/agy`; `COSTS_AGY_CLI=0` desliga.
+  Reset na época zero (janela de 5h sem uso) vira "sem reset".
+- StatusLoader do app macOS drena stdout/stderr enquanto o binário roda: ler os pipes
+  só no `terminationHandler` travava qualquer saída acima do buffer de 64 KB (o filho
+  ficava bloqueado na escrita até o watchdog matar). Regressão em `RunnerTests` executa o caso de 300 KB.
 - CostsPreview como item de barra nativo: refresh automático das cotas a cada 5 min
   (o título da barra fica fresco sem abrir o painel; antes só atualizava ao abrir o
   popover) e o app carrega `~/.config/agentic-api-keys.env` no ambiente dos `costs`
   que ele executa — o mesmo contrato que o `costs-env.sh` dava ao SwiftBar/launchd.
+- Notificações nativas do CostsPreview por transição: credencial quebrada
+  (`nocred`/`expired`/`auth`/`nokey`, lida do código bruto `error` decodificado em
+  `Provider.error`, nunca de `error_text`) avisa com o comando de recuperação; a
+  volta anuncia sessão/semana/mês com números. `http`/`parse` ficam silenciosos.
+  Janelas restauradas carregam contexto semanal; `kind` usa o fallback `legacyKind`;
+  `used_pct` nulo é ignorado e quebra a cadeia como defesa. Semana e créditos semanais
+  têm ids distintos. A avaliação começa após o callback de autorização e re-checa
+  Ajustes › Notificações a cada ciclo. `--notify-test` gera um banner de amostra;
+  eventos usam `os_log` notice e o estado mínimo fica em
+  `~/Library/Application Support/CostsPreview/notification-state.json` (0600).
+  O estado só avança depois que todos os posts do snapshot são entregues: se o
+  centro de notificações recusar um post ou não responder em 10 s, o snapshot
+  continua na frente da fila e a tentativa se repete após 60 s, rechecando Ajustes ›
+  Notificações, sem consumir a transição; se a permissão foi retirada, o snapshot é
+  descartado sem mutação. A fila guarda no máximo 8 snapshots enquanto está bloqueada.
 - Cobertura dos caminhos de datas e exportação do relatório: presets de calendário
   (`--period`, `--last-days`) e ambiguidade agora têm regressão no CLI; destino
   privado do dashboard (`default_report_path`) e recriação do diretório de reports
@@ -17,6 +42,23 @@
   Chromium filtros combináveis, drilldown diário, picos, planos, frescor e
   viewports 1200/390, garantindo documento offline sem recursos externos.
   Mantido fora do CI; requer instalação própria do Playwright via `NODE_PATH`.
+- `costs auth` (status, test, set, remove, login): o costs passa a ter as próprias API
+  keys em `credentials.toml` (0600, ao lado do `config.toml`) e deixa de depender do
+  ambiente herdado — o Noctalia e o systemd, que não carregam o shell rc, enxergam as
+  mesmas chaves que o SwiftBar. Ordem: env → `credentials.toml` → `auth.json` do
+  pi/opencode (`harness_fallback`, ligado por padrão). Antes o `auth.json` do harness de
+  `AI_USAGE_HARNESS` vinha antes do env.
+- Toda API key (zai, deepseek, openrouter, opencode-go) tenta a próxima credencial após
+  401/403; antes só o opencode-go fazia isso.
+- Erro de credencial na quota oferece login: "🔐 Entrar / trocar credencial…" no
+  SwiftBar, botão **Entrar / trocar credencial…** no app macOS (abre o `costs auth login`
+  no terminal padrão; banner de erro com um comando `costs …` copia o comando ao
+  clicar), botão **Entrar** no painel do Noctalia e `login: true` no
+  `costs status`. O
+  login OAuth continua sendo o do harness (`claude auth login`, `codex login`,
+  `grok login`); o costs nunca renova token sozinho.
+- opencode (quota): `auth.json` respeita `XDG_DATA_HOME` também nas API keys (o xai já
+  respeitava).
 - `costs quota --if-stale`: só vai à rede para o que passou do TTL do cache. Timer e
   abertura do painel do Noctalia, ciclo de 5 min do SwiftBar e abertura do app macOS
   usam `--if-stale`; só os botões de atualizar forçam `--refresh` (antes cada um disso

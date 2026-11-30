@@ -13,12 +13,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var launchServiceError: String?
     private var launchServiceMessage: String?
     private var quotaTimer: Timer?
+    private let notifier: QuotaNotifier
+    private let notifyTest: Bool
 
     override init() {
         let args = Array(CommandLine.arguments.dropFirst())
         var snapshotURL: URL?
         var appearance: String?
         var wantsAutoOpen = false
+        var wantsNotifyTest = false
         var initialProviderID: String?
         var index = 0
         while index < args.count {
@@ -28,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case "--appearance" where index + 1 < args.count:
                 index += 1; appearance = args[index]
             case "--open": wantsAutoOpen = true
+            case "--notify-test": wantsNotifyTest = true
             case "--provider" where index + 1 < args.count:
                 index += 1; initialProviderID = args[index]
             default: break
@@ -39,6 +43,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         ConsolidatedEnv.load()
         autoOpen = wantsAutoOpen
+        notifyTest = wantsNotifyTest
+        notifier = QuotaNotifier()
         model = PreviewModel(loader: StatusLoader(snapshotURL: snapshotURL), isFixture: snapshotURL != nil, initialProviderID: initialProviderID)
         loginService = MainAppLoginService()
         super.init()
@@ -76,8 +82,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         quotaTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshQuotaIfDue() }
         }
+        configureNotifications()
         if autoOpen {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.showPopover() }
+        }
+    }
+
+    private func configureNotifications() {
+        notifier.activate()
+        Task { @MainActor in
+            _ = await notifier.requestAuthorization()
+            model.onSnapshot = { [notifier = self.notifier] snapshot in
+                if let snapshot { notifier.evaluate(snapshot) }
+            }
+            if notifyTest { notifier.postSample() }
         }
     }
 
@@ -360,7 +378,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let button = statusItem.button else { return }
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         NSApp.activate(ignoringOtherApps: true)
-        refreshQuotaIfDue()
+        if model.reloadAfterLogin {
+            // `costs auth login` already refreshed the quota cache; just reread it.
+            model.reloadAfterLogin = false
+            model.refresh()
+        } else {
+            refreshQuotaIfDue()
+        }
     }
 
     /// Ciclo de 5 min (timer de fundo e abertura do painel): só vai à rede para o que

@@ -33,20 +33,10 @@ pub fn parse(v: &Value) -> Option<Partial> {
 }
 
 pub fn fetch(ctx: &Ctx) -> Result<Partial, Failure> {
-    let keys = ctx.api_keys("opencode-go", &["OPENCODE_GO_API_KEY"]);
-    if keys.is_empty() {
-        return Err(Failure::NoKey);
-    }
-    for key in keys {
-        match ctx.get(URL, &bearer(&key, &HEADERS)) {
-            Ok(body) => return parse(&serde_json::from_str(&body).map_err(|_| Failure::Parse)?).ok_or(Failure::Parse),
-            // A running desktop can retain an expired environment key after the
-            // user rotates the credential in Pi/OpenCode. Never rewrite their files.
-            Err(Failure::Auth) => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(Failure::Auth)
+    // A running desktop can retain an expired environment key after the user rotates
+    // the credential: a 401/403 moves on to the next one. Never rewrite their files.
+    let body = ctx.try_keys("opencode-go", |key| ctx.get(URL, &bearer(key, &HEADERS)))?;
+    parse(&serde_json::from_str(&body).map_err(|_| Failure::Parse)?).ok_or(Failure::Parse)
 }
 
 #[cfg(test)]
@@ -174,18 +164,37 @@ mod tests {
     }
 
     #[test]
-    fn selected_harness_then_environment_then_other_harness() {
+    fn environment_then_costs_file_then_selected_harness() {
         let t = Fixture::new();
-        t.with_env("AI_USAGE_HARNESS", "pi");
+        t.with_env("AI_USAGE_HARNESS", "opencode");
         t.with_env("OPENCODE_GO_API_KEY", "expired-env");
-        t.write_home(".pi/agent/auth.json", r#"{"opencode-go":{"key":"expired-pi"}}"#);
+        t.write_credentials(r#"keys = { opencode-go = ["expired-file"] }"#);
+        t.write_home(".pi/agent/auth.json", r#"{"opencode-go":{"key":"fresh-pi"}}"#);
         t.write_home(
             ".local/share/opencode/auth.json",
-            r#"{"opencode-go":{"key":"fresh-oc"}}"#,
+            r#"{"opencode-go":{"key":"expired-oc"}}"#,
         );
-        let (entry, seen) = run_with_server(&t, "fresh-oc", 403);
+        let (entry, seen) = run_with_server(&t, "fresh-pi", 403);
         assert!(entry.ok);
-        assert_eq!(seen, ["Bearer expired-pi", "Bearer expired-env", "Bearer fresh-oc"]);
+        assert_eq!(
+            seen,
+            [
+                "Bearer expired-env",
+                "Bearer expired-file",
+                "Bearer expired-oc",
+                "Bearer fresh-pi"
+            ]
+        );
+    }
+
+    #[test]
+    fn costs_file_key_works_without_harness_files() {
+        let t = Fixture::new();
+        t.write_credentials("[keys]\nopencode-go = \"from-file\"\n");
+        let (entry, seen) = run_with_server(&t, "from-file", 401);
+        assert!(entry.ok, "{entry:?}");
+        assert_eq!(seen, ["Bearer from-file"]);
+        t.assert_no_secret(&entry, "from-file");
     }
 
     #[test]

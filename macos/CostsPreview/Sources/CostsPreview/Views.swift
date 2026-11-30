@@ -124,6 +124,7 @@ struct PreviewPanel: View {
             }
             if provider.stale == true { statusPill("Cota desatualizada", icon: "clock.arrow.circlepath", color: .orange) }
             if provider.ok == false { errorBanner(provider.errorHint ?? provider.errorText ?? "A consulta falhou; os últimos valores permanecem visíveis.") }
+            if provider.login == true && !model.isFixture { loginButton(provider.id) }
             if provider.windows.isEmpty {
                 HStack(spacing: 10) {
                     Image(systemName: "minus.circle").foregroundStyle(.secondary)
@@ -225,12 +226,37 @@ struct PreviewPanel: View {
             .padding(.horizontal, 9).padding(.vertical, 5).background(color.opacity(0.1), in: Capsule())
     }
 
+    /// Banners that mention a `costs …` command copy it on click.
+    @ViewBuilder
     private func errorBanner(_ message: String) -> some View {
+        if let command = CommandHint.command(in: message), !model.isFixture {
+            let copied = model.copiedCommand == command
+            Button { model.copyCommand(command) } label: {
+                bannerBody(message, trailing: copied ? "Copiado" : nil, symbol: copied ? "checkmark" : "doc.on.doc")
+            }.buttonStyle(.plain).help("Clique para copiar: \(command)")
+                .accessibilityIdentifier("copy-command")
+        } else {
+            bannerBody(message, trailing: nil, symbol: nil)
+        }
+    }
+
+    private func bannerBody(_ message: String, trailing: String?, symbol: String?) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(.orange)
             Text(message).font(.system(size: 10)).foregroundStyle(.primary.opacity(0.8)).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
+            if let trailing { Text(trailing).font(.system(size: 9, weight: .semibold)).foregroundStyle(.green) }
+            if let symbol { Image(systemName: symbol).font(.system(size: 10)).foregroundStyle(.secondary) }
         }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func loginButton(_ providerID: String) -> some View {
+        Button { model.login(providerID) } label: {
+            Label("Entrar / trocar credencial…", systemImage: "key.fill").font(.system(size: 11, weight: .medium))
+                .frame(maxWidth: .infinity).padding(.vertical, 8).background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+        }.buttonStyle(.plain).help("Abre `costs auth login \(providerID)` no Terminal")
+            .accessibilityIdentifier("login-\(providerID)")
     }
 
     private var actions: some View {

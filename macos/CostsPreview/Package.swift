@@ -10,7 +10,8 @@ let package = Package(
             name: "CostsPreview",
             sources: [
                 "AppModel.swift", "ConsolidatedEnv.swift", "CostsPreviewApp.swift", "LoginService.swift",
-                "StartupSupport.swift", "Status.swift", "StatusLoader.swift", "Views.swift", "main.swift",
+                "Notifier.swift", "QuotaEvents.swift", "StartupSupport.swift", "Status.swift",
+                "StatusLoader.swift", "TerminalLogin.swift", "Views.swift", "main.swift",
             ]
         ),
         .testTarget(name: "CostsPreviewTests", dependencies: ["CostsPreview"]),

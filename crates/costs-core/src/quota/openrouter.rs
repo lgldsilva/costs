@@ -38,11 +38,10 @@ pub fn parse(v: &Value) -> Partial {
 }
 
 pub fn fetch(ctx: &Ctx) -> Result<Partial, Failure> {
-    let key = ctx
-        .api_key("openrouter", &["OPENROUTER_API_KEY"])
-        .ok_or(Failure::NoKey)?;
-    let h = bearer(&key, &[]);
-    let body = ctx.get(CREDITS_URL, &h).or_else(|_| ctx.get(KEY_URL, &h))?;
+    let body = ctx.try_keys("openrouter", |key| {
+        let h = bearer(key, &[]);
+        ctx.get(CREDITS_URL, &h).or_else(|_| ctx.get(KEY_URL, &h))
+    })?;
     Ok(parse(&serde_json::from_str(&body).map_err(|_| Failure::Parse)?))
 }
 

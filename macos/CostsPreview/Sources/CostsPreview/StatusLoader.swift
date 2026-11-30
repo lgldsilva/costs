@@ -30,16 +30,25 @@ struct ProcessCommandRunner: CommandRunning {
                 let timeoutSeconds = max(0, Double(components.seconds) + Double(components.attoseconds) / 1_000_000_000_000_000_000)
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSeconds, execute: watchdog)
 
+                // Drena stdout e stderr enquanto o filho roda: a resposta pode passar do
+                // buffer de 64 KB do pipe, e ler só no terminationHandler deixaria o
+                // processo bloqueado na escrita até o timeout.
+                let drained = DispatchGroup()
+                let stdout = DataBox()
+                let stderr = DataBox()
+                drain(output, into: stdout, group: drained)
+                drain(errors, into: stderr, group: drained)
+
                 process.terminationHandler = { finishedProcess in
-                    let stdout = output.fileHandleForReading.readDataToEndOfFile()
-                    let stderr = errors.fileHandleForReading.readDataToEndOfFile()
-                    guard gate.finish() else { return }
-                    watchdogBox.cancel()
-                    if finishedProcess.terminationStatus == 0 {
-                        continuation.resume(returning: stdout)
-                    } else {
-                        let message = String(data: stderr, encoding: .utf8) ?? ""
-                        continuation.resume(throwing: LoaderError.commandFailed(message.trimmingCharacters(in: .whitespacesAndNewlines)))
+                    drained.notify(queue: .global()) {
+                        guard gate.finish() else { return }
+                        watchdogBox.cancel()
+                        if finishedProcess.terminationStatus == 0 {
+                            continuation.resume(returning: stdout.value)
+                        } else {
+                            let message = String(data: stderr.value, encoding: .utf8) ?? ""
+                            continuation.resume(throwing: LoaderError.commandFailed(message.trimmingCharacters(in: .whitespacesAndNewlines)))
+                        }
                     }
                 }
                 if Task.isCancelled {
@@ -52,6 +61,23 @@ struct ProcessCommandRunner: CommandRunning {
         } onCancel: {
             if process.isRunning { process.terminate() }
         }
+    }
+
+    private func drain(_ pipe: Pipe, into box: DataBox, group: DispatchGroup) {
+        group.enter()
+        DispatchQueue.global().async {
+            box.value = pipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+    }
+}
+
+private final class DataBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+    var value: Data {
+        get { lock.withLock { data } }
+        set { lock.withLock { data = newValue } }
     }
 }
 
